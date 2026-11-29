@@ -22,6 +22,15 @@ type Stored = { at: Record<string, number>; items: Item[]; blocks: Record<string
 let mem: Stored | null = null;
 let running = false;
 
+/** Що востаннє відповів Reddit — показуємо в Профілі, щоб було видно причину, якщо дописів немає. */
+export const redditLocalStatus: { at: number; ok: number; fail: number; err: string; running: boolean } = { at: 0, ok: 0, fail: 0, err: '', running: false };
+const listeners = new Set<() => void>();
+export function onRedditLocalStatus(fn: () => void) {
+  listeners.add(fn);
+  return () => void listeners.delete(fn);
+}
+const emit = () => listeners.forEach((fn) => fn());
+
 async function load(): Promise<Stored> {
   if (mem) return mem;
   try {
@@ -140,11 +149,59 @@ function toItem(src: Source, d: RPost): { it: Item; blocks: Block[] } {
 class Limited extends Error {}
 
 async function fetchGroup(src: Source, subs: string[]): Promise<RPost[]> {
-  const res = await fetch(`https://www.reddit.com/r/${subs.join('+')}/top.json?t=day&limit=40&raw_json=1`);
-  if (res.status === 429) throw new Limited('429');
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const path = `https://www.reddit.com/r/${subs.join('+')}/top`;
+  let res: Response;
+  try {
+    res = await fetch(`${path}.json?t=day&limit=40&raw_json=1`);
+  } catch (e) {
+    // браузер не пустив відповідь (немає дозволу CORS чи мережа) — пробуємо RSS
+    return fetchRss(path, String((e as Error)?.message ?? e));
+  }
+  if (res.status === 429) throw new Limited('HTTP 429');
+  if (!res.ok) {
+    if (res.status === 404) throw new Error('HTTP 404');
+    return fetchRss(path, `HTTP ${res.status}`);
+  }
   const j = await res.json();
   return ((j?.data?.children ?? []) as { kind: string; data: RPost }[]).filter((c) => c.kind === 't3').map((c) => c.data);
+}
+
+/** Запасний шлях: публічна RSS-стрічка (без рейтингу й коментарів). Працює там, де є DOMParser (сайт). */
+async function fetchRss(path: string, why: string): Promise<RPost[]> {
+  if (typeof DOMParser === 'undefined') throw new Error(why);
+  let res: Response;
+  try {
+    res = await fetch(`${path}/.rss?t=day&limit=40`);
+  } catch (e) {
+    throw new Error(`${why}; RSS: ${String((e as Error)?.message ?? e)}`);
+  }
+  if (res.status === 429) throw new Limited('HTTP 429');
+  if (!res.ok) throw new Error(`${why}; RSS: HTTP ${res.status}`);
+  const doc = new DOMParser().parseFromString(await res.text(), 'text/xml');
+  const out: RPost[] = [];
+  doc.querySelectorAll('entry').forEach((e) => {
+    const link = e.querySelector('link')?.getAttribute('href') ?? '';
+    const m = link.match(/\/r\/([^/]+)\/comments\/([a-z0-9]+)/i);
+    if (!m) return;
+    const html = e.querySelector('content')?.textContent ?? '';
+    const body = new DOMParser().parseFromString(html, 'text/html');
+    const md = body.querySelector('.md');
+    const img = body.querySelector('img')?.getAttribute('src') ?? '';
+    out.push({
+      id: m[2],
+      permalink: new URL(link).pathname,
+      title: e.querySelector('title')?.textContent ?? '',
+      created_utc: Date.parse(e.querySelector('published')?.textContent ?? e.querySelector('updated')?.textContent ?? '') / 1000 || Date.now() / 1000,
+      author: (e.querySelector('author name')?.textContent ?? '').replace(/^\/?u\//, ''),
+      subreddit: m[1],
+      is_self: !img,
+      selftext: md ? Array.from(md.querySelectorAll('p, li, blockquote, h1, h2, h3')).map((x) => x.textContent?.trim()).filter(Boolean).join('\n\n') : '',
+      thumbnail: img,
+      score: 0,
+      num_comments: 1,
+    });
+  });
+  return out;
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -156,6 +213,8 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function refreshRedditLocal(sources: Source[], muted: Set<string>, onUpdate: (items: Item[]) => void) {
   if (running) return;
   running = true;
+  redditLocalStatus.running = true;
+  emit();
   try {
     const s = await load();
     const now = Date.now();
@@ -172,9 +231,13 @@ export async function refreshRedditLocal(sources: Source[], muted: Set<string>, 
       try {
         posts = await fetchGroup(src, src.subs!);
       } catch (e) {
+        redditLocalStatus.fail++;
+        redditLocalStatus.err = String((e as Error)?.message ?? e).slice(0, 160);
+        redditLocalStatus.at = Date.now();
+        emit();
         if (e instanceof Limited) break; // Reddit просить зачекати — решту візьмемо наступного разу
         // закритий сабреддіт ламає всю групу — тоді беремо сабреддіти поодинці
-        if (!/HTTP 40[34]/.test(String((e as Error)?.message)) || src.subs!.length < 2) continue;
+        if (!/^HTTP 404/.test(String((e as Error)?.message)) || src.subs!.length < 2) continue;
         posts = [];
         for (const sub of src.subs!) {
           await sleep(GAP_MS);
@@ -208,9 +271,14 @@ export async function refreshRedditLocal(sources: Source[], muted: Set<string>, 
       for (const id of Object.keys(s.blocks)) if (!keep.has(id)) delete s.blocks[id];
       s.at[src.id] = Date.now();
       save(s);
+      redditLocalStatus.ok++;
+      redditLocalStatus.at = Date.now();
+      emit();
       onUpdate(s.items);
     }
   } finally {
     running = false;
+    redditLocalStatus.running = false;
+    emit();
   }
 }
