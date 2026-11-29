@@ -18,7 +18,7 @@ const ALL_KINDS: Kind[] = ['rss', 'tg', 'reddit'];
 export default function CastingScreen() {
   const insets = useSafeAreaInsets();
   const { state, seen, dispatch } = useStore();
-  const { feed, sourceOf, loading, error, refresh, building } = useFeed();
+  const { feed, sourceOf, loading, error, refresh, building, kinds: availKinds } = useFeed();
   const { save } = useSaveToObsidian();
   const haptic = useHaptics();
   const deck = useRef<SwipeDeckHandle>(null);
@@ -35,7 +35,8 @@ export default function CastingScreen() {
 
   const mode = state.settings.castingMode ?? 'all';
   const forYou = mode === 'foryou';
-  const kinds = state.settings.castingKinds?.length ? state.settings.castingKinds : ALL_KINDS;
+  const picked = (state.settings.castingKinds?.length ? state.settings.castingKinds : ALL_KINDS).filter((k) => availKinds.includes(k));
+  const kinds = picked.length ? picked : availKinds;
   const muted = useMemo(() => new Set([...state.settings.mutedSources, ...state.settings.mutedGroups]), [state.settings.mutedSources, state.settings.mutedGroups]);
 
   const pool = useMemo(
@@ -209,7 +210,7 @@ export default function CastingScreen() {
             { value: 'all', label: 'Усе', count: feed ? kindCounts.all : undefined },
             { value: 'rss', label: 'Блоги', count: feed ? kindCounts.rss : undefined },
             { value: 'tg', label: 'Telegram', count: feed ? kindCounts.tg : undefined },
-            { value: 'reddit', label: 'Reddit', count: feed ? kindCounts.reddit : undefined },
+            ...(availKinds.includes('reddit') ? [{ value: 'reddit' as const, label: 'Reddit', count: feed ? kindCounts.reddit : undefined }] : []),
           ]}
         />
       </View>

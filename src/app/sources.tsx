@@ -11,7 +11,7 @@ import { colors, radius } from '../theme';
 
 export default function SourcesScreen() {
   const insets = useSafeAreaInsets();
-  const { sources, feed } = useFeed();
+  const { sources, feed, kinds } = useFeed();
   const { state, dispatch } = useStore();
   const [kind, setKind] = useState<Kind>('rss');
   const [open, setOpen] = useState<string | null>(null);
@@ -53,7 +53,7 @@ export default function SourcesScreen() {
           compact
           value={kind}
           onChange={setKind}
-          options={(Object.keys(KIND) as Kind[]).map((k) => ({ value: k, label: KIND[k].label, count: sources.filter((s) => s.kind === k).length }))}
+          options={kinds.map((k) => ({ value: k, label: KIND[k].label, count: sources.filter((s) => s.kind === k).length }))}
         />
       </View>
       <ScrollView contentContainerStyle={{ padding: 14, paddingBottom: insets.bottom + 40, maxWidth: 720, width: '100%', alignSelf: 'center' }}>

@@ -653,7 +653,7 @@ async function main() {
     redditToken = await redditAuth();
     if (redditToken) console.log('Reddit: вхід за ключем (офіційний API)');
   } catch {}
-  if (!redditToken) console.log(`Reddit: ${redditKeyErr} — вантажимо через RSS, по черзі`);
+  if (!redditToken) console.log(`Reddit: ${redditKeyErr} — Reddit пропускаємо`);
 
   const prevBySource = new Map();
   for (const it of prevFeed.items ?? []) {
@@ -663,10 +663,12 @@ async function main() {
 
   // Reddit — по черзі й з паузами, решта — паралельно
   // Reddit без ключа часто відповідає лише на кілька запитів — тож щоразу починаємо з іншої групи
-  const redditAll = sources.filter((s) => s.kind === 'reddit');
+  // без ключа Reddit не відповідає зовсім (нових ключів він більше не видає) — тоді Reddit не чіпаємо
+  const redditAll = redditToken ? sources.filter((s) => s.kind === 'reddit') : [];
   const shift = redditToken ? 0 : Math.floor(NOW / 1800e3) % Math.max(1, redditAll.length);
   const reddit = [...redditAll.slice(shift), ...redditAll.slice(0, shift)];
   const other = sources.filter((s) => s.kind !== 'reddit');
+  const active = redditToken ? sources : other;
   const results = new Map();
   const runOne = async (src) => {
     try {
@@ -696,7 +698,7 @@ async function main() {
   const items = [];
   const contents = new Map();
   const status = [];
-  for (const src of sources) {
+  for (const src of active) {
     const r = results.get(src.id);
     const prevStatus = (prevFeed.sources ?? []).find((s) => s.id === src.id);
     if (r?.ok) {
@@ -839,7 +841,7 @@ async function main() {
   console.log(`Матеріалів: ${uniq.length} (блоги ${by('rss')}, Telegram ${by('tg')}, Reddit ${by('reddit')})`);
   console.log(`Переклад: нових ${trStat.done}, помилок ${trStat.failed}, на потім ${trStat.left}. Коментарів Reddit: ${commentsFetched}. Reddit: ${redditMode ?? 'недоступний'}${redditRate.used ? ` (запитів до API: ${redditRate.used}, залишок ліміту: ${redditRate.remaining})` : ''}`);
   console.log(`Повних текстів добрано з сайтів: ${fullOk} з ${short.length}`);
-  console.log(`Не відповіли ${bad.length} з ${sources.length}:`);
+  console.log(`Не відповіли ${bad.length} з ${active.length}:`);
   for (const s of bad) console.log(`  ${sources.find((x) => x.id === s.id)?.name}: ${s.err}`);
   console.log(`Готово за ${Math.round((Date.now() - t0) / 1000)} с`);
 }
