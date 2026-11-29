@@ -236,7 +236,7 @@ function RedditDeviceStatus({ device }: { device: boolean }) {
   React.useEffect(() => onRedditLocalStatus(() => force((n) => n + 1)), []);
   const st = redditLocalStatus;
   const line = st.running
-    ? `Reddit вантажиться з вашого пристрою: готово груп ${st.ok}${st.fail ? `, помилок ${st.fail}` : ''}…`
+    ? `Reddit вантажиться з вашого пристрою: готово груп ${st.ok}${st.fail ? `, помилок ${st.fail} (${st.err})` : ''}…`
     : device || st.ok
       ? 'Reddit вантажиться прямо з вашого пристрою: групи оновлюються по черзі, раз на 30 хвилин, поки додаток відкритий.'
       : st.fail
