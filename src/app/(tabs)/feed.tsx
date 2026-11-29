@@ -16,7 +16,7 @@ type KindFilter = 'all' | Kind;
 
 export default function FeedScreen() {
   const insets = useSafeAreaInsets();
-  const { feed, sourceOf, sources, loading, refresh, error, building } = useFeed();
+  const { feed, sourceOf, sources, loading, refresh, error, building, kinds } = useFeed();
   const { state, dispatch, isLiked, isSaved, readIds } = useStore();
   const { saveOrAsk, busy } = useSaveToObsidian();
   const [kind, setKind] = useState<KindFilter>('all');
@@ -152,7 +152,7 @@ export default function FeedScreen() {
             { value: 'all', label: 'Усе', count: counts.all },
             { value: 'rss', label: 'Блоги', count: counts.rss },
             { value: 'tg', label: 'Telegram', count: counts.tg },
-            { value: 'reddit', label: 'Reddit', count: counts.reddit },
+            ...(kinds.includes('reddit') ? [{ value: 'reddit' as const, label: 'Reddit', count: counts.reddit }] : []),
           ]}
         />
       </View>

@@ -3,7 +3,6 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { AppState, Platform } from 'react-native';
 import BUNDLED_SOURCES from '../../scripts/sources.json';
 import { triggerFeedUpdate } from './obsidian';
-import { cachedRedditItems, localRedditContent, refreshRedditLocal } from './redditLocal';
 import { useStore } from './store';
 import { Area, Content, Feed, Item, Kind, Source } from './types';
 
@@ -39,6 +38,8 @@ type FeedCtx = {
   building: boolean;
   refresh: () => Promise<void>;
   byId: (id: string) => Item | undefined;
+  /** які види джерел є (Reddit — лише коли на сервері є ключ) */
+  kinds: Kind[];
 };
 
 const Ctx = createContext<FeedCtx | null>(null);
@@ -131,29 +132,13 @@ export function FeedProvider({ children }: { children: React.ReactNode }) {
     })().finally(() => setTimeout(() => (kicking.current = false), 60e3));
   }, [feed, token, loading, refresh]);
 
-  // Reddit з пристрою: коли в сервера немає ключа Reddit, додаток сам бере дописи з reddit.com
-  const [localReddit, setLocalReddit] = useState<Item[]>([]);
-  const muted = state.ready ? state.settings.mutedSources.join('|') + '#' + state.settings.mutedGroups.join('|') : null;
-  useEffect(() => {
-    cachedRedditItems().then((x) => x.length && setLocalReddit(x)).catch(() => {});
-  }, []);
-  useEffect(() => {
-    if (!feed || feed.reddit === 'oauth' || muted == null || !state.ready) return;
-    const mutedGroups = new Set(state.settings.mutedGroups);
-    const off = new Set([...state.settings.mutedSources, ...sources.filter((x) => mutedGroups.has(x.group)).map((x) => x.id)]);
-    refreshRedditLocal(sources, off, setLocalReddit).catch(() => {});
-  }, [feed?.updated, feed?.reddit, sources, muted]); // eslint-disable-line react-hooks/exhaustive-deps
-
+  // Reddit віддає дані лише за ключем API (нових ключів більше не видає), тож без ключа ховаємо його повністю
+  const redditOn = feed?.reddit === 'oauth';
   const merged = useMemo<Feed | null>(() => {
-    if (!feed || feed.reddit === 'oauth' || !localReddit.length) return feed;
-    const have = new Set(feed.items.filter((it) => it.rid).map((it) => it.rid));
-    const add = localReddit.filter((it) => !have.has(it.rid));
-    if (!add.length) return feed;
-    const items = [...feed.items, ...add].sort((a, b) => b.d - a.d);
-    const okIds = new Set(add.map((it) => it.s));
-    const sourcesSt = feed.sources.map((st) => (okIds.has(st.id) ? { ...st, ok: 1 as const, err: undefined } : st));
-    return { ...feed, reddit: 'device', items, sources: sourcesSt };
-  }, [feed, localReddit]);
+    if (!feed || redditOn) return feed;
+    return { ...feed, items: feed.items.filter((it) => it.k !== 'reddit'), sources: feed.sources.filter((st) => !st.id.startsWith('r')) };
+  }, [feed, redditOn]);
+  const shown = useMemo(() => (redditOn ? sources : sources.filter((x) => x.kind !== 'reddit')), [sources, redditOn]);
 
   useEffect(() => {
     if (building && feed && Date.now() - feed.updated < STALE_MS) setBuilding(false);
@@ -162,8 +147,8 @@ export function FeedProvider({ children }: { children: React.ReactNode }) {
   const value = useMemo<FeedCtx>(() => {
     const srcMap = new Map(sources.map((s) => [s.id, s]));
     const itemMap = new Map((merged?.items ?? []).map((it) => [it.id, it]));
-    return { feed: merged, sources, sourceOf: (id) => srcMap.get(id), loading, error, building, refresh, byId: (id) => itemMap.get(id) };
-  }, [merged, sources, loading, error, building, refresh]);
+    return { feed: merged, sources: shown, kinds: redditOn ? (['rss', 'tg', 'reddit'] as Kind[]) : (['rss', 'tg'] as Kind[]), sourceOf: (id) => srcMap.get(id), loading, error, building, refresh, byId: (id) => itemMap.get(id) };
+  }, [merged, sources, shown, redditOn, loading, error, building, refresh]);
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
@@ -180,13 +165,6 @@ const contentMemo = new Map<string, Content>();
 export async function loadContent(id: string): Promise<Content> {
   const hit = contentMemo.get(id);
   if (hit) return hit;
-  if (id.startsWith('rd')) {
-    const local = await localRedditContent(id);
-    if (local) {
-      contentMemo.set(id, local);
-      return local;
-    }
-  }
   const res = await fetch(`${DATA_BASE}/c/${id}.json`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const c = (await res.json()) as Content;

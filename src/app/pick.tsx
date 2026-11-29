@@ -27,7 +27,7 @@ const WHAT: { v: What; label: string; icon: string }[] = [
 
 export default function PickScreen() {
   const insets = useSafeAreaInsets();
-  const { feed, sourceOf } = useFeed();
+  const { feed, sourceOf, kinds } = useFeed();
   const { state, readIds, isLiked, dispatch } = useStore();
   const [area, setArea] = useState<Area | null>(null);
   const [time, setTime] = useState<Time>(10);
@@ -89,7 +89,7 @@ export default function PickScreen() {
         </View>
         <SectionTitle>Що саме</SectionTitle>
         <View style={styles.wrap}>
-          {WHAT.map((w) => (
+          {WHAT.filter((w) => w.v !== 'talk' || kinds.includes('reddit')).map((w) => (
             <Chip key={w.v} label={w.label} icon={w.icon} active={what === w.v} onPress={() => setWhat(w.v)} />
           ))}
         </View>
