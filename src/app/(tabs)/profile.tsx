@@ -7,6 +7,7 @@ import { AccountCard } from '../../components/AccountCard';
 import { SectionTitle, Toast } from '../../components/ui';
 import { KIND, plural, timeAgo, useFeed } from '../../lib/feed';
 import { triggerFeedUpdate } from '../../lib/obsidian';
+import { onRedditLocalStatus, redditLocalStatus } from '../../lib/redditLocal';
 import { useStore } from '../../lib/store';
 import { Kind } from '../../lib/types';
 import { colors, radius, TAB_BAR_HEIGHT } from '../../theme';
@@ -127,15 +128,7 @@ export default function ProfileScreen() {
               ? `Оновлено ${timeAgo(feed.updated)}: ${feed.items.length} ${plural(feed.items.length, ['матеріал', 'матеріали', 'матеріалів'])}. ${building ? 'Саме збираємо свіже — за кілька хвилин підтягнеться.' : s.obsidian.token ? 'Нові збираються кожні 30 хвилин; якщо сервер запізнюється, додаток сам попросить зібрати свіже.' : 'Нові збираються кожні 30 хвилин (сервер GitHub інколи запізнюється).'}`
               : 'Стрічка ще не завантажилась.'}
           </Text>
-          {feed && feed.reddit === 'device' ? (
-            <Text style={[styles.sub, { marginTop: 8 }]}>
-              Reddit вантажиться прямо з вашого пристрою: групи оновлюються по черзі, раз на 30 хвилин, поки додаток відкритий.
-            </Text>
-          ) : feed && feed.reddit !== 'oauth' ? (
-            <Text style={[styles.p, { color: colors.gold, marginTop: 8 }]}>
-              Reddit зараз підтягується з вашого пристрою — перші дописи з’являться за хвилину-дві.
-            </Text>
-          ) : null}
+          {feed && feed.reddit !== 'oauth' ? <RedditDeviceStatus device={feed.reddit === 'device'} /> : null}
           {bad.length ? (
             <Text style={[styles.sub, { marginTop: 8 }]}>
               Не відповіли ({bad.length}): {bad.slice(0, 12).map((x) => nameOf(x.id)).join(', ')}
@@ -236,3 +229,18 @@ const styles = StyleSheet.create({
   pill: { paddingHorizontal: 14, paddingVertical: 9, borderRadius: radius.pill, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.card },
   pillText: { color: colors.text, fontWeight: '800', fontSize: 14 },
 });
+
+/** Reddit з пристрою: що відповідає Reddit (щоб було видно, чому дописів немає). */
+function RedditDeviceStatus({ device }: { device: boolean }) {
+  const [, force] = React.useState(0);
+  React.useEffect(() => onRedditLocalStatus(() => force((n) => n + 1)), []);
+  const st = redditLocalStatus;
+  const line = st.running
+    ? `Reddit вантажиться з вашого пристрою: готово груп ${st.ok}${st.fail ? `, помилок ${st.fail}` : ''}…`
+    : device || st.ok
+      ? 'Reddit вантажиться прямо з вашого пристрою: групи оновлюються по черзі, раз на 30 хвилин, поки додаток відкритий.'
+      : st.fail
+        ? `Reddit не відповідає вашому пристрою (${st.err}).`
+        : 'Reddit підтягується з вашого пристрою — перші дописи з’являться за хвилину-дві.';
+  return <Text style={[styles.sub, { marginTop: 8, color: !device && st.fail && !st.ok ? colors.gold : undefined }]}>{line}</Text>;
+}
