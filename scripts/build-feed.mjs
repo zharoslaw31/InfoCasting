@@ -9,8 +9,9 @@
  * Запуск: node scripts/build-feed.mjs <тека-виводу>
  * У GitHub Actions (Update feed) тека виводу — гілка `data`, звідки дані бере додаток.
  *
- * Reddit з серверів GitHub іноді не відповідає. Надійний шлях — безкоштовний ключ Reddit:
- * секрети репозиторію REDDIT_CLIENT_ID і REDDIT_CLIENT_SECRET (див. README).
+ * Reddit з серверів GitHub без ключа майже не відповідає. Надійний шлях — безкоштовний ключ Reddit
+ * (застосунок типу «script»): секрети репозиторію REDDIT_CLIENT_ID і REDDIT_CLIENT_SECRET (див. README).
+ * Локально: REDDIT_CLIENT_ID=… REDDIT_CLIENT_SECRET=… node scripts/build-feed.mjs data-out
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -323,30 +324,131 @@ function tgTitle(text) {
 
 // ───────────────────────── Reddit ─────────────────────────
 
+// Офіційний API за безкоштовним ключем (застосунок типу «script» на reddit.com/prefs/apps).
+// Безкоштовний рівень — до 100 запитів на хвилину на один ключ; Reddit повідомляє залишок у
+// заголовках X-Ratelimit-*, тож ми їх читаємо й чекаємо, коли ліміт майже вичерпано.
 let redditToken = null;
+let redditTokenExp = 0;
+let redditKeyErr = ''; // чому ключ не спрацював — пишемо в лог, щоб було видно, що виправити
+const redditRate = { remaining: Infinity, resetAt: 0, used: 0 };
 async function redditAuth() {
-  const id = process.env.REDDIT_CLIENT_ID;
-  if (!id) return null;
-  const secret = process.env.REDDIT_CLIENT_SECRET ?? '';
+  const id = process.env.REDDIT_CLIENT_ID?.trim();
+  if (!id) {
+    redditKeyErr = 'ключа немає: секрети REDDIT_CLIENT_ID і REDDIT_CLIENT_SECRET не задані (див. README → Reddit)';
+    return null;
+  }
+  const secret = process.env.REDDIT_CLIENT_SECRET?.trim() ?? '';
   const body = secret ? 'grant_type=client_credentials' : `grant_type=${encodeURIComponent('https://oauth.reddit.com/grants/installed_client')}&device_id=${hash(id + 'infocasting', 24)}`;
-  const res = await fetch('https://www.reddit.com/api/v1/access_token', {
-    method: 'POST',
-    headers: { authorization: 'Basic ' + Buffer.from(`${id}:${secret}`).toString('base64'), 'content-type': 'application/x-www-form-urlencoded', 'user-agent': REDDIT_UA },
-    body,
-  });
-  if (!res.ok) throw new Error(`Reddit OAuth HTTP ${res.status}`);
-  return (await res.json()).access_token;
+  let last = '';
+  for (let i = 0; i < 3; i++) {
+    try {
+      const res = await fetch('https://www.reddit.com/api/v1/access_token', {
+        method: 'POST',
+        headers: { authorization: 'Basic ' + Buffer.from(`${id}:${secret}`).toString('base64'), 'content-type': 'application/x-www-form-urlencoded', 'user-agent': REDDIT_UA },
+        body,
+        signal: AbortSignal.timeout(20000),
+      });
+      const text = await res.text();
+      let j = {};
+      try {
+        j = JSON.parse(text);
+      } catch {}
+      if (res.ok && j.access_token) {
+        redditTokenExp = Date.now() + ((j.expires_in ?? 3600) - 60) * 1000;
+        return j.access_token;
+      }
+      last = `HTTP ${res.status}${j.error ? ' ' + j.error : ''}`;
+      // 401 — неправильний id/secret, 403 — Reddit ще не погодив доступ до API: повтор не допоможе
+      if (res.status === 401 || res.status === 403 || j.error === 'unauthorized_client' || j.error === 'invalid_grant') break;
+    } catch (e) {
+      last = String(e?.message ?? e);
+    }
+    await sleep(2000 * (i + 1));
+  }
+  redditKeyErr =
+    /401|invalid_grant/.test(last)
+      ? `Reddit не прийняв ключ (${last}): перевірте REDDIT_CLIENT_ID і REDDIT_CLIENT_SECRET`
+      : /403|unauthorized_client/.test(last)
+        ? `Reddit відмовив ключу (${last}): переконайтеся, що застосунок має тип «script» і доступ до API погоджено`
+        : `Reddit OAuth не вдався (${last})`;
+  throw new Error(redditKeyErr);
 }
 
 let redditMode = null; // 'oauth' — офіційний API за ключем; 'rss' — публічні RSS-стрічки
 let redditBlocked = false; // Reddit відмовив — більше не смикаємо його в цьому запуску
+const RD_MAX_WAIT = 90e3; // довше чекати на ліміт не варто — продовжимо наступного запуску
+
 async function redditJson(path) {
   if (!redditToken) throw new Error('немає ключа Reddit');
+  if (redditBlocked) throw new Error('Reddit тимчасово обмежив запити — продовжимо наступного разу');
   const sep = path.includes('?') ? '&' : '?';
-  const text = await get(`https://oauth.reddit.com${path}${sep}raw_json=1`, { headers: { authorization: `Bearer ${redditToken}`, 'user-agent': REDDIT_UA }, tries: 1 });
-  redditMode = 'oauth';
-  return JSON.parse(text);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (Date.now() > redditTokenExp) redditToken = await redditAuth();
+    // ліміт майже вичерпано — чекаємо нового вікна (або здаємося до наступного запуску)
+    if (redditRate.remaining < 3 && redditRate.resetAt > Date.now()) {
+      const wait = redditRate.resetAt - Date.now() + 1000;
+      if (wait > RD_MAX_WAIT) {
+        redditBlocked = true;
+        throw new Error('вичерпано безкоштовний ліміт Reddit — продовжимо наступного разу');
+      }
+      await sleep(wait);
+      redditRate.remaining = Infinity;
+    }
+    let res;
+    try {
+      res = await fetch(`https://oauth.reddit.com${path}${sep}raw_json=1`, {
+        headers: { authorization: `Bearer ${redditToken}`, 'user-agent': REDDIT_UA, accept: 'application/json' },
+        signal: AbortSignal.timeout(20000),
+        redirect: 'follow',
+      });
+    } catch (e) {
+      if (attempt === 2) throw e;
+      await sleep(2000 * (attempt + 1));
+      continue;
+    }
+    redditRate.used++;
+    const rem = parseFloat(res.headers.get('x-ratelimit-remaining') ?? '');
+    const reset = parseFloat(res.headers.get('x-ratelimit-reset') ?? '');
+    if (Number.isFinite(rem)) redditRate.remaining = rem;
+    if (Number.isFinite(reset)) redditRate.resetAt = Date.now() + reset * 1000;
+    if (res.ok) {
+      redditMode = 'oauth';
+      return res.json();
+    }
+    if (res.status === 401 && attempt < 2) {
+      redditTokenExp = 0; // токен прострочився — візьмемо новий
+      continue;
+    }
+    if (res.status === 429 && attempt < 2) {
+      const ra = parseFloat(res.headers.get('retry-after') ?? '') * 1000 || (Number.isFinite(reset) ? reset * 1000 : 10e3);
+      if (ra > RD_MAX_WAIT) {
+        redditBlocked = true;
+        throw new Error('HTTP 429: ліміт Reddit — продовжимо наступного разу');
+      }
+      await sleep(ra + 500);
+      continue;
+    }
+    if (res.status >= 500 && attempt < 2) {
+      await sleep(3000 * (attempt + 1));
+      continue;
+    }
+    throw new Error(`HTTP ${res.status}`);
+  }
+  throw new Error('Reddit не відповів');
 }
+
+// Сабреддіти, які закрили, забанили чи перейменували: через один такий Reddit віддає 404/403
+// на всю групу. Пам'ятаємо їх тиждень і пропускаємо, а решту групи вантажимо як звичайно.
+const RD_DEAD_DAYS = 7;
+function liveSubs(src) {
+  const dead = cache._rdead ?? {};
+  return src.subs.filter((s) => !(NOW - (dead[s.toLowerCase()] ?? 0) < RD_DEAD_DAYS * DAY));
+}
+function markDead(sub) {
+  (cache._rdead ??= {})[sub.toLowerCase()] = NOW;
+  console.log(`  Reddit: r/${sub} недоступний — пропускаємо його ${RD_DEAD_DAYS} днів`);
+}
+const isGone = (e) => /HTTP (403|404|451)\b/.test(String(e?.message));
 
 function redditPost(d) {
   const permalink = 'https://www.reddit.com' + d.permalink;
@@ -393,17 +495,40 @@ function flattenComments(children, depth = 0, out = []) {
 }
 
 async function fetchReddit(src) {
+  const subs = liveSubs(src);
+  if (!subs.length) throw new Error('усі сабреддіти групи недоступні');
   if (redditToken) {
-    const data = await redditJson(`/r/${src.subs.join('+')}/top?t=day&limit=40`);
-    return data.data.children.filter((c) => c.kind === 't3').map((c) => redditPost(c.data));
+    const listing = async (list) => {
+      const data = await redditJson(`/r/${list.join('+')}/top?t=day&limit=40`);
+      return (data?.data?.children ?? []).filter((c) => c.kind === 't3').map((c) => redditPost(c.data));
+    };
+    try {
+      return await listing(subs);
+    } catch (e) {
+      if (!isGone(e) || subs.length < 2) {
+        if (isGone(e) && subs.length === 1) markDead(subs[0]);
+        throw e;
+      }
+      // шукаємо, який сабреддіт «отруїв» групу, і вантажимо решту поодинці
+      const out = [];
+      for (const s of subs) {
+        try {
+          out.push(...(await listing([s])));
+        } catch (e2) {
+          if (isGone(e2)) markDead(s);
+          else if (redditBlocked) break;
+        }
+      }
+      return out;
+    }
   }
   // без ключа — публічна RSS-стрічка (без рейтингу й коментарів); якщо Reddit відмовив, чекаємо наступного запуску
   if (redditBlocked) throw new Error('Reddit тимчасово не відповідає (додайте ключ Reddit)');
   let text;
   try {
-    text = await get(`https://www.reddit.com/r/${src.subs.join('+')}/top/.rss?t=day&limit=40`, { headers: { 'user-agent': REDDIT_UA }, tries: 1 });
+    text = await get(`https://www.reddit.com/r/${subs.join('+')}/top/.rss?t=day&limit=40`, { headers: { 'user-agent': REDDIT_UA }, tries: 1 });
   } catch (e) {
-    redditBlocked = true;
+    if (!/HTTP 404/.test(String(e?.message))) redditBlocked = true; // 404 — проблема групи, а не блокування
     throw e;
   }
   redditMode = 'rss';
@@ -526,10 +651,9 @@ async function main() {
   const t0 = Date.now();
   try {
     redditToken = await redditAuth();
-    if (redditToken) console.log('Reddit: вхід за ключем');
-  } catch (e) {
-    console.log('Reddit OAuth не вдався:', e.message);
-  }
+    if (redditToken) console.log('Reddit: вхід за ключем (офіційний API)');
+  } catch {}
+  if (!redditToken) console.log(`Reddit: ${redditKeyErr} — вантажимо через RSS, по черзі`);
 
   const prevBySource = new Map();
   for (const it of prevFeed.items ?? []) {
@@ -617,7 +741,8 @@ async function main() {
         contents.set(it.id + ':cm', cm);
         commentsFetched++;
       } catch {
-        break; // Reddit почав відмовляти — продовжимо наступного разу
+        if (redditBlocked) break; // вичерпано ліміт — продовжимо наступного разу
+        continue;
       }
       await sleep(650);
     }
@@ -693,7 +818,8 @@ async function main() {
 
   // пам'ять перекладів: лише те, що ще потрібне
   const used = new Set(foreign.flatMap((it) => [it.t, it.x]).filter(Boolean).map((t) => hash(t, 16)));
-  for (const k of Object.keys(cache)) if (k !== '_ft' && !used.has(k)) delete cache[k];
+  for (const k of Object.keys(cache)) if (k !== '_ft' && k !== '_rdead' && !used.has(k)) delete cache[k];
+  for (const [k, t] of Object.entries(cache._rdead ?? {})) if (NOW - t > RD_DEAD_DAYS * DAY) delete cache._rdead[k];
   for (const k of Object.keys(ft)) if (!keep.has(k)) delete ft[k];
 
   uniq.sort((a, b) => b.d - a.d);
@@ -711,7 +837,7 @@ async function main() {
   const bad = status.filter((s) => !s.ok);
   const by = (k) => uniq.filter((it) => it.k === k).length;
   console.log(`Матеріалів: ${uniq.length} (блоги ${by('rss')}, Telegram ${by('tg')}, Reddit ${by('reddit')})`);
-  console.log(`Переклад: нових ${trStat.done}, помилок ${trStat.failed}, на потім ${trStat.left}. Коментарів Reddit: ${commentsFetched}. Reddit: ${redditMode ?? 'недоступний'}`);
+  console.log(`Переклад: нових ${trStat.done}, помилок ${trStat.failed}, на потім ${trStat.left}. Коментарів Reddit: ${commentsFetched}. Reddit: ${redditMode ?? 'недоступний'}${redditRate.used ? ` (запитів до API: ${redditRate.used}, залишок ліміту: ${redditRate.remaining})` : ''}`);
   console.log(`Повних текстів добрано з сайтів: ${fullOk} з ${short.length}`);
   console.log(`Не відповіли ${bad.length} з ${sources.length}:`);
   for (const s of bad) console.log(`  ${sources.find((x) => x.id === s.id)?.name}: ${s.err}`);
