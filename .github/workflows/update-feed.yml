@@ -53,6 +53,14 @@ jobs:
           age=$(node -e "try{console.log(Math.round((Date.now()-require('./data-out/feed.json').updated)/60000))}catch{console.log(9999)}")
           echo "Стрічці $age хв"
           if [ "$age" -lt 20 ]; then echo "skip=1" >> "$GITHUB_OUTPUT"; fi
+      - name: Reddit key
+        if: steps.fresh.outputs.skip != '1'
+        env:
+          HAS_KEY: ${{ secrets.REDDIT_CLIENT_ID != '' }}
+        run: |
+          if [ "$HAS_KEY" != "true" ]; then
+            echo "::warning title=Немає ключа Reddit::Секрети REDDIT_CLIENT_ID і REDDIT_CLIENT_SECRET не задані — Reddit вантажиться лише частково через RSS. Як отримати безкоштовний ключ: README → Reddit."
+          fi
       - name: Build feed
         if: steps.fresh.outputs.skip != '1'
         env:
