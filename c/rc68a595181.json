@@ -1,0 +1,1 @@
+{"b":[["p","Release: datasette-export-database 0.3a3"],["li","Fixed a bug where exporting a database with a malicious filename could trigger code execution. #8"],["p","Spotted by Claude Opus 5.6 while I was integrating this plugin into another project."]]}
