@@ -1,0 +1,1 @@
+{"b":[["p","Publishing Git repos with a static site generator"],["p","Lovely piece of work by Alex Chan, who migrated their public projects from GitHub to their own static hosting by taking advantage of Git's \"dumb protocol\", which supports serving a read-only copy of a repository using static file served over HTTP."],["p","Via Lobste.rs"],["p","Tags: git, open-source"]]}
